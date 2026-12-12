@@ -260,6 +260,7 @@ if __name__=='__main__':
     if not ADMIN:
         ADMIN=secrets.token_urlsafe(32);print('PRIVATE admin token (do not share): '+ADMIN,flush=True)
     print(f'MITRA: http://127.0.0.1:{PORT} | Admin: http://127.0.0.1:{PORT}/admin',flush=True)
-    with make_server('127.0.0.1',PORT,application,server_class=Threaded) as s:
+    with make_server('0.0.0.0',PORT,application,server_class=Threaded) as s:
         try:s.serve_forever()
         except KeyboardInterrupt:pass
+
