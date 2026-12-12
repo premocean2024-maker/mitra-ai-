@@ -1,0 +1,12 @@
+data/
+*.sqlite3*
+.env
+.venv/
+__pycache__/
+*.jsonl
+training/output/
+private-*.json
+*workspace.json
+*.db
+*.db-wal
+*.db-shm
