@@ -1,3 +1,4 @@
+
 'use strict';
 const $ = id => document.getElementById(id);
 let saved = {messages:[], notes:[], tasks:[]};
@@ -199,3 +200,14 @@ refresh().catch(e=>error(e.message));docs().catch(e=>error(e.message));status();
  }
  requestAnimationFrame(draw);
 })();
+;(() => {
+    const url = new URL(window.location.href);
+
+    if (url.searchParams.has("utm_source")) {
+        url.searchParams.delete("utm_source");
+        window.history.replaceState(
+            window.history.state, "", url.toString()
+        );
+    }
+})();
+
