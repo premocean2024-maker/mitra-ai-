@@ -11,7 +11,7 @@ MODEL=os.getenv('MITRA_MODEL','qwen2.5:3b')
 PROVIDER=os.getenv('MITRA_PROVIDER','ollama')
 ADMIN=os.getenv('MITRA_ADMIN_TOKEN','')
 SIGNATURE=os.getenv('MITRA_SIGNATURE','')
-LIMIT=int(os.getenv('MITRA_DAILY_LIMIT','100'))
+LIMIT=int(os.getenv('MITRA_DAILY_LIMIT','10000000'))
 MEDIA_LIMIT=int(os.getenv('MITRA_MEDIA_DAILY_LIMIT','2'))
 MEDIA=os.getenv('MITRA_ENABLE_MEDIA','0')=='1'
 PORT=int(os.getenv('PORT','8765'))
@@ -35,6 +35,7 @@ def init():
         CREATE TABLE IF NOT EXISTS docs(id TEXT PRIMARY KEY, visitor TEXT NOT NULL, name TEXT NOT NULL, chunks TEXT NOT NULL, ts REAL NOT NULL);
         CREATE TABLE IF NOT EXISTS usage(id INTEGER PRIMARY KEY, kind TEXT NOT NULL, visitor TEXT NOT NULL, ts REAL NOT NULL);
         CREATE TABLE IF NOT EXISTS jobs(id TEXT PRIMARY KEY, visitor TEXT NOT NULL, status_url TEXT NOT NULL, response_url TEXT NOT NULL, ts REAL NOT NULL);
+        CREATE TABLE IF NOT EXISTS chat_sessions(visitor TEXT PRIMARY KEY, started REAL NOT NULL);
         CREATE INDEX IF NOT EXISTS usage_ts ON usage(ts);
         CREATE INDEX IF NOT EXISTS docs_visitor ON docs(visitor);''')
 
@@ -44,15 +45,29 @@ def cleanup():
         for t in ('logs','feedback','docs','jobs'):
             c.execute(f'DELETE FROM {t} WHERE ts<?',(now-30*86400,))
         c.execute('DELETE FROM usage WHERE ts<?',(now-86400,))
+        c.execute('DELETE FROM chat_sessions WHERE started<=?',(now-86400,))
 
-def quota(kind,visitor):
-    now=time.time(); limit=LIMIT if kind=='chat' else MEDIA_LIMIT if kind=='media' else 40
+def quota(kind, visitor):
+    now = time.time()
+    limit = LIMIT if kind == 'chat' else MEDIA_LIMIT if kind == 'media' else 40
     with db() as c:
-        c.execute('BEGIN IMMEDIATE'); c.execute('DELETE FROM usage WHERE ts<?',(now-86400,))
-        total=c.execute('SELECT count(*) FROM usage WHERE kind=?',(kind,)).fetchone()[0]
-        recent=c.execute('SELECT count(*) FROM usage WHERE kind=? AND visitor=? AND ts>?',(kind,visitor,now-60)).fetchone()[0]
-        if total>=limit or recent>=(4 if kind=='chat' else 2): raise HTTPError(429,'Request limit reached. Try again later.')
-        c.execute('INSERT INTO usage(kind,visitor,ts) VALUES(?,?,?)',(kind,visitor,now))
+        c.execute('BEGIN IMMEDIATE')
+        c.execute('DELETE FROM usage WHERE ts<?', (now-86400,))
+        c.execute('DELETE FROM chat_sessions WHERE started<=?', (now-86400,))
+        if kind == 'chat':
+            session = c.execute('SELECT started FROM chat_sessions WHERE visitor=?', (visitor,)).fetchone()
+            if session is not None and now - session[0] >= 7200:
+                remaining = max(1, int((86400 - (now - session[0]) + 59) // 60))
+                raise HTTPError(429, f'Your 2-hour chat session has ended. Access renews in about {remaining} minutes.')
+        total = c.execute('SELECT count(*) FROM usage WHERE kind=?', (kind,)).fetchone()[0]
+        if total >= limit:
+            raise HTTPError(429, 'Daily request limit reached. Try again later.')
+        recent = c.execute('SELECT count(*) FROM usage WHERE kind=? AND visitor=? AND ts>?', (kind, visitor, now-60)).fetchone()[0]
+        if recent >= (4 if kind == 'chat' else 2):
+            raise HTTPError(429, 'Too many requests. Wait one minute and try again.')
+        if kind == 'chat' and session is None:
+            c.execute('INSERT INTO chat_sessions(visitor,started) VALUES(?,?)', (visitor, now))
+        c.execute('INSERT INTO usage(kind,visitor,ts) VALUES(?,?,?)', (kind, visitor, now))
 
 def request_json(url,payload=None,key='',scheme='Bearer',timeout=120):
     headers={'Content-Type':'application/json'}
@@ -263,4 +278,3 @@ if __name__=='__main__':
     with make_server('0.0.0.0',PORT,application,server_class=Threaded) as s:
         try:s.serve_forever()
         except KeyboardInterrupt:pass
-

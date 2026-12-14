@@ -28,25 +28,49 @@ function element(tag, text, cls) {const el=document.createElement(tag); if(text!
 function action(text, fn) { const b=element('button',text); b.type='button'; b.onclick=fn; return b; }
 const SIGNATURE = '';
 function extractName(text){const m=String(text||'').match(/(?:^|\b)(?:my name is|i am|i'm|this is)\s+([A-Za-z][A-Za-z .'-]{0,40})/i);return m?m[1].trim().replace(/\s+/g,' '):'';}
-let recognition = null, speechToken = 0, speaking = false, voiceConsent = false, micConsent = false;
+let recognition = null, speechToken = 0, speaking = false, micConsent = false;
 function activity(){const mode=recognition?'listening':busy?'thinking':speaking?'speaking':'idle';document.body.dataset.mode=mode; $('activity').textContent=({idle:'STANDBY',thinking:'PROCESSING',speaking:'SPEAKING',listening:'LISTENING'})[mode];}
 // The browser does not expose gender metadata. Prefer known female voice names,
 // particularly local English voices, and allow an explicit manual selection.
 const femaleNames = /female|zira|hazel|susan|heera|aria|jenny|samantha|siri.*female|sonia|libby|natasha|michelle|emma|jane|ana|neerja|swara|prabhat.*female|karen|tessa|moira|fiona|veena|sangeeta|aditi|raveena|kavya|google us english|google uk english female/i;
-let explicitVoice = false;
-function loadVoices(){
-  if(!('speechSynthesis' in window))return;
-  const sel=$('voiceSelect'), prev=sel.value, voices=speechSynthesis.getVoices();
+// Device-local preferences: a fixed voice stays selected across replies and reloads.
+const VOICE_STORE='mitra-voice-v1';
+function readVoicePrefs(){try{return JSON.parse(localStorage.getItem(VOICE_STORE))||{};}catch{return {};}}
+let voicePrefs=Object.assign({uri:'',online:false,autoSpeak:true,showText:true,autoSend:true,language:'en-IN',rate:'0.95',pitch:'1.05'},readVoicePrefs());
+function saveVoicePrefs(){try{localStorage.setItem(VOICE_STORE,JSON.stringify(voicePrefs));}catch{}}
+function voiceStatus(msg){$('voiceStatus').textContent=msg;}
+function resolveVoice(voices){
+  if(voicePrefs.uri)return voices.find(v=>v.voiceURI===voicePrefs.uri)||null;
   const lang=$('language').value.split('-')[0];
-  const score=v=> (femaleNames.test(v.name)?100:0)+(v.lang.startsWith(lang)?30:0)+(v.localService?10:0)+(v.lang.startsWith('en')?2:0);
-  voices.sort((a,b)=>score(b)-score(a));
-  sel.replaceChildren(new Option('Auto — female preferred',''));
-  voices.forEach(v=>sel.add(new Option(v.name+' · '+v.lang+(v.localService?' · local':' · online'),v.voiceURI)));
-  if(explicitVoice&&voices.some(v=>v.voiceURI===prev))sel.value=prev;
-  else {const v=voices.find(v=>femaleNames.test(v.name)&&v.lang.startsWith(lang))||voices.find(v=>femaleNames.test(v.name)&&v.lang.startsWith('en'));if(v)sel.value=v.voiceURI;}
+  const allowed=voices.filter(v=>v.localService===true||voicePrefs.online===true);
+  const score=v=>(femaleNames.test(v.name)?100:0)+(v.lang.startsWith(lang)?30:0)+(v.localService?10:0)+(v.default?2:0);
+  return allowed.slice().sort((a,b)=>score(b)-score(a))[0]||null;
 }
-$('voiceSelect').onchange=()=>{explicitVoice=!!$('voiceSelect').value;if(!explicitVoice)loadVoices();};
-$('language').onchange=()=>{explicitVoice=false;loadVoices();};
+function loadVoices(){
+  if(!('speechSynthesis' in window)){voiceStatus('Speech is not supported in this browser.');return;}
+  const sel=$('voiceSelect'),voices=speechSynthesis.getVoices();
+  sel.replaceChildren(new Option('Automatic — female preferred',''));
+  voices.forEach(v=>sel.add(new Option(v.name+' · '+v.lang+(v.localService?' · local':' · online'),v.voiceURI)));
+  if(voicePrefs.uri&&!voices.some(v=>v.voiceURI===voicePrefs.uri))sel.add(new Option('Saved voice — currently unavailable',voicePrefs.uri));
+  sel.value=voicePrefs.uri;
+  const v=resolveVoice(voices);
+  voiceStatus(!v?(voicePrefs.uri?'Saved voice unavailable. Select another voice or use Automatic.':'No permitted voice available. Enable online voices or install a local voice.'):(!v.localService&&!voicePrefs.online?'Online voice selected. Enable online voices once to use it.':(voicePrefs.uri?'Saved voice: ':'Automatic voice: ')+v.name));
+}
+$('voiceSelect').onchange=()=>{stopSpeaking();voicePrefs.uri=$('voiceSelect').value;saveVoicePrefs();loadVoices();};
+$('allowOnlineVoice').checked=voicePrefs.online===true;
+$('allowOnlineVoice').onchange=()=>{stopSpeaking();voicePrefs.online=$('allowOnlineVoice').checked;saveVoicePrefs();loadVoices();};
+$('language').value=voicePrefs.language;
+if(!$('language').value)$('language').value='en-IN';
+$('language').onchange=()=>{voicePrefs.language=$('language').value;saveVoicePrefs();loadVoices();};
+$('autoSpeak').checked=voicePrefs.autoSpeak!==false;
+$('showText').checked=voicePrefs.showText!==false;
+$('autoSend').checked=voicePrefs.autoSend!==false;
+$('voiceRate').value=voicePrefs.rate;
+$('voicePitch').value=voicePrefs.pitch;
+$('rateLabel').value=$('voiceRate').value;
+$('pitchLabel').value=$('voicePitch').value;
+$('autoSend').onchange=()=>{voicePrefs.autoSend=$('autoSend').checked;saveVoicePrefs();};
+// Retry enumeration after initial page load; some browsers populate voices asynchronously.
 // Approximate lip sync: use speech boundary events when available, and a timed
 // character-based fallback. Browser speech synthesis does not expose phonemes.
 let lipTimer = null;
@@ -78,9 +102,10 @@ function stopSpeaking(){speechToken++;speaking=false;stopLips();if('speechSynthe
 function speak(text){
   if(!('speechSynthesis' in window))return error('Speech output is unavailable.');
   if(recognition)return error('Stop the microphone before speaking.');
-  const voices=speechSynthesis.getVoices();const v=voices.find(v=>v.voiceURI===$('voiceSelect').value);
-  if(!v){$('showText').checked=true;if(!busy)render();error('No matching female voice detected. Choose an available voice in Output voice, or install a female Windows voice. Enable written answers if needed.');return;}
-  if((!v||!v.localService)&&!voiceConsent){if(!confirm('This voice may send text to an online speech service. Continue?'))return;voiceConsent=true;}
+  const v=resolveVoice(speechSynthesis.getVoices());
+  if(!v||(!v.localService&&!voicePrefs.online)){
+    $('showText').checked=true;if(!busy)render();loadVoices();return;
+  }
   stopSpeaking();const token=speechToken;
   const clean=text.replace(/```[\s\S]*?```/g,' Code block omitted from speech. ').replace(/[*#`]/g,'');
   const pieces=(clean.match(/[^.!?\n]+[.!?]?|[.!?]/g)||[clean]).flatMap(x=>x.match(/.{1,180}(?:\s|$)|.{1,180}/gu)||[]).map(x=>x.trim()).filter(Boolean);
@@ -130,8 +155,8 @@ document.querySelectorAll('[data-prompt]').forEach(b=>b.onclick=()=>{$('prompt')
 $('attach').onclick=()=>$('file').click();
 $('file').onchange=async()=>{const f=$('file').files[0];if(!f)return;try{if(f.size>100000)throw new Error('Choose a text file under 100 KB.');const txt=await f.text();const addition='\n\nFile: '+f.name+'\n---\n'+txt+'\n---';if($('prompt').value.length+addition.length>16000)throw new Error('Text is too long. Use a smaller excerpt (16,000 character limit).');$('prompt').value+=addition;error('');}catch(e){error(e.message);}finally{$('file').value='';}};
 $('mic').onclick=()=>{if(recognition){recognition.stop();return;}if(busy)return error('Finish the current response first.');const R=window.SpeechRecognition||window.webkitSpeechRecognition;if(!R)return error('Voice recognition unavailable. Try Chrome or Edge.');if(!micConsent){if(!confirm('Voice recognition may send audio to your browser provider and require internet. Continue?'))return;micConsent=true;}stopSpeaking();const r=new R();recognition=r;r.lang=$('language').value;r.interimResults=true;r.continuous=false;const base=$('prompt').value.trim();let final='',failed=false;r.onstart=()=>{error('');$('mic').textContent='■ Stop listening';$('mic').classList.add('active');activity();};r.onresult=e=>{let interim='';for(let i=e.resultIndex;i<e.results.length;i++){const t=e.results[i][0].transcript;if(e.results[i].isFinal)final+=t+' ';else interim+=t;} $('prompt').value=[base,(final+interim).trim()].filter(Boolean).join(' ').slice(0,16000);};r.onerror=e=>{failed=true;error('Microphone: '+e.error);};r.onend=()=>{recognition=null;$('mic').textContent='◉ Speak to MITRA';$('mic').classList.remove('active');activity();$('prompt').value=[base,final.trim()].filter(Boolean).join(' ').slice(0,16000);if(!failed&&final.trim()&&$('autoSend').checked)send();};try{r.start();activity();}catch(e){recognition=null;activity();error(e.message);}};
-$('stopSpeak').onclick=stopSpeaking;$('testVoice').onclick=()=>speak('Hello. I am MITRA. My adaptive face interface is online, and my voice system is ready to assist you.');$('voiceRate').oninput=()=>$('rateLabel').value=$('voiceRate').value;$('voicePitch').oninput=()=>$('pitchLabel').value=$('voicePitch').value;if('speechSynthesis' in window){loadVoices();speechSynthesis.addEventListener('voiceschanged',loadVoices);}$('showText').onchange=()=>{if(busy)return;render();};$('replay').onclick=()=>{const m=[...saved.messages].reverse().find(m=>m.role==='assistant');if(m)speak(m.content);else error('No previous response to replay yet.');};$('autoSpeak').onchange=()=>{if(!$('autoSpeak').checked){stopSpeaking();$('showText').checked=true;if(!busy)render();}};$('pdfUpload').onclick=()=>$('pdfFile').click();$('pdfFile').onchange=async()=>{const f=$('pdfFile').files[0];if(!f)return;try{if(f.size>5*1024*1024)throw Error('PDF must be under 5 MB.');if(!confirm('Extract PDF text on the server? Relevant extracts may be sent to the AI provider.'))return;const b64=await new Promise((resolve,reject)=>{const r=new FileReader();r.onload=()=>resolve(r.result.split(',')[1]);r.onerror=reject;r.readAsDataURL(f);});await remote('pdf',{name:f.name,pdf:b64});await docs();error('PDF indexed. Ask MITRA about it.');}catch(e){error(e.message);}finally{$('pdfFile').value='';}};
-$('forget').onclick=async()=>{if(busy||!confirm('Delete your server records, uploaded PDF extracts, and this browser’s chat, notes, tasks and projects?'))return;try{await remote('forget',{});localStorage.removeItem(STORE);await refresh();await docs();error('Your MITRA data was deleted. External providers may have separate retention policies.');}catch(e){error(e.message);}};
+$('stopSpeak').onclick=stopSpeaking;$('testVoice').onclick=()=>speak('Hello. I am MITRA. My adaptive face interface is online, and my voice system is ready to assist you.');$('voiceRate').oninput=()=>{voicePrefs.rate=$('rateLabel').value=$('voiceRate').value;saveVoicePrefs();};$('voicePitch').oninput=()=>{voicePrefs.pitch=$('pitchLabel').value=$('voicePitch').value;saveVoicePrefs();};if('speechSynthesis' in window){loadVoices();speechSynthesis.addEventListener('voiceschanged',loadVoices);}$('showText').onchange=()=>{voicePrefs.showText=$('showText').checked;saveVoicePrefs();if(!busy)render();};$('replay').onclick=()=>{const m=[...saved.messages].reverse().find(m=>m.role==='assistant');if(m)speak(m.content);else error('No previous response to replay yet.');};$('autoSpeak').onchange=()=>{voicePrefs.autoSpeak=$('autoSpeak').checked;saveVoicePrefs();if(!$('autoSpeak').checked){stopSpeaking();$('showText').checked=true;if(!busy)render();}};$('pdfUpload').onclick=()=>$('pdfFile').click();$('pdfFile').onchange=async()=>{const f=$('pdfFile').files[0];if(!f)return;try{if(f.size>5*1024*1024)throw Error('PDF must be under 5 MB.');if(!confirm('Extract PDF text on the server? Relevant extracts may be sent to the AI provider.'))return;const b64=await new Promise((resolve,reject)=>{const r=new FileReader();r.onload=()=>resolve(r.result.split(',')[1]);r.onerror=reject;r.readAsDataURL(f);});await remote('pdf',{name:f.name,pdf:b64});await docs();error('PDF indexed. Ask MITRA about it.');}catch(e){error(e.message);}finally{$('pdfFile').value='';}};
+$('forget').onclick=async()=>{if(busy||!confirm('Delete your server records, uploaded PDF extracts, and this browser’s chat, notes, tasks and projects?'))return;try{await remote('forget',{});localStorage.removeItem(STORE);localStorage.removeItem(VOICE_STORE);location.reload();}catch(e){error(e.message);}};
 async function media(kind){const promptText=prompt('Describe the '+kind+' you want to create:');if(!promptText)return;if(!confirm('Send this prompt to an external media provider? Generation may incur charges for the site owner.'))return;const b=$ (kind+'Gen');b.disabled=true;const out=$('mediaResult');out.textContent='Generating '+kind+'…';try{const r=await remote(kind,{prompt:promptText,consent:true});if(kind==='image'){const img=element('img');img.alt='Generated image';img.src='data:image/png;base64,'+r.image;out.replaceChildren(img);}else{out.replaceChildren(element('p','Video queued. Check when ready.'),action('Check video',async()=>{try{const s=await remote('video/status',{job:r.job});if(s.video){const v=element('video');v.src=s.video;v.controls=true;out.replaceChildren(v);}else error('Video status: '+s.status);}catch(e){error(e.message);}}));}}catch(e){out.textContent=e.message;}finally{b.disabled=false;}};
 $('imageGen').onclick=()=>media('image');$('videoGen').onclick=()=>media('video');
 refresh().catch(e=>error(e.message));docs().catch(e=>error(e.message));status();setInterval(status,15000);activity();
@@ -144,7 +169,7 @@ refresh().catch(e=>error(e.message));docs().catch(e=>error(e.message));status();
  let size=0, phase=0, mouth=0, blink=0, last=0;
  function resize(){const dpr=Math.min(devicePixelRatio||1,2), w=Math.max(1,Math.round(canvas.getBoundingClientRect().width*dpr)); if(w!==size){size=w; canvas.width=w; canvas.height=w;}}
  function lerp(a,b,t){return a+(b-a)*t;}
- function draw(now){requestAnimationFrame(draw); if(now-last<33)return; last=now; resize(); if(!size)return; const mode=document.body.dataset.mode||'idle'; if(!reduced.matches) phase += mode==='thinking'?0.055:0.03; const t=phase; const c=size/2; const W=size*0.64, H=size*0.74; const x=c-W/2, y=c-H/2; const eyeGlow=mode==='thinking'?'#ff8f5c':mode==='listening'?'#8ff7ce':'#9bdcff'; const mouthGlow=mode==='thinking'?'#ff9e6d':'#8fd6ff'; const target=mode==='speaking'?(0.24+0.18*Math.abs(Math.sin(t*6.2))):mode==='listening'?(0.08+0.08*Math.abs(Math.sin(t*3.2))):mode==='thinking'?0.04:0.02; mouth=lerp(mouth,target,0.28); if(blink<=0 && Math.random()<0.02) blink=1; blink=Math.max(0, blink-0.16);
+ function draw(now){requestAnimationFrame(draw); if(now-last<33)return; last=now; resize(); if(!size)return; const mode=document.body.dataset.mode||'idle'; if(!reduced.matches) phase += mode==='thinking'?0.055:0.03; const t=phase; const c=size/2; const W=size*0.64, H=size*0.74; const x=c-W/2, y=c-H/2; const eyeGlow=mode==='thinking'?'#ff8f5c':mode==='listening'?'#8ff7ce':'#9bdcff'; const mouthGlow=mode==='thinking'?'#ff9e6d':'#8fd6ff'; const target=mode==='speaking'?(0.02+0.20*coreEnergy):mode==='listening'?(0.08+0.08*Math.abs(Math.sin(t*3.2))):mode==='thinking'?0.04:0.02; mouth=lerp(mouth,target,0.28); if(blink<=0 && Math.random()<0.02) blink=1; blink=Math.max(0, blink-0.16);
  ctx.clearRect(0,0,size,size);
  const bg=ctx.createRadialGradient(c,c,size*0.08,c,c,size*0.58); bg.addColorStop(0, mode==='thinking'?'rgba(255,134,84,.18)':'rgba(112,190,255,.18)'); bg.addColorStop(0.55,'rgba(22,40,62,.12)'); bg.addColorStop(1,'rgba(0,0,0,0)'); ctx.fillStyle=bg; ctx.fillRect(0,0,size,size);
  ctx.save();
